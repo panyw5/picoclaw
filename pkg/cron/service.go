@@ -140,6 +140,12 @@ func (cs *CronService) checkJobs() {
 		return
 	}
 
+	// Reload latest store snapshot so external CLI edits (add/remove/enable)
+	// are not overwritten by stale in-memory state.
+	if err := cs.loadStore(); err != nil {
+		log.Printf("[cron] failed to reload store: %v", err)
+	}
+
 	now := time.Now().UnixMilli()
 	var dueJobIDs []string
 
@@ -201,6 +207,12 @@ func (cs *CronService) executeJobByID(jobID string) {
 	// Now acquire lock to update state
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+
+	// Reload latest store snapshot before writing state so we don't resurrect
+	// externally deleted jobs while the callback was running.
+	if err := cs.loadStore(); err != nil {
+		log.Printf("[cron] failed to reload store before state update: %v", err)
+	}
 
 	var job *CronJob
 	for i := range cs.store.Jobs {

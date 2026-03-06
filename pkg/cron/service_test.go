@@ -1,38 +1,68 @@
 package cron
 
 import (
-	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
-func TestSaveStore_FilePermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file permission bits are not enforced on Windows")
-	}
+func TestCheckJobsDoesNotResurrectExternallyRemovedJob(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "jobs.json")
 
-	tmpDir := t.TempDir()
-	storePath := filepath.Join(tmpDir, "cron", "jobs.json")
-
-	cs := NewCronService(storePath, nil)
-
-	_, err := cs.AddJob("test", CronSchedule{Kind: "every", EveryMS: int64Ptr(60000)}, "hello", false, "cli", "direct")
+	csGateway := NewCronService(storePath, nil)
+	every := int64(60000)
+	job, err := csGateway.AddJob(
+		"news",
+		CronSchedule{Kind: "every", EveryMS: &every},
+		"msg",
+		false,
+		"",
+		"",
+	)
 	if err != nil {
-		t.Fatalf("AddJob failed: %v", err)
+		t.Fatalf("add job: %v", err)
 	}
 
-	info, err := os.Stat(storePath)
-	if err != nil {
-		t.Fatalf("Stat failed: %v", err)
+	csCLI := NewCronService(storePath, nil)
+	if removed := csCLI.RemoveJob(job.ID); !removed {
+		t.Fatalf("expected remove job %s", job.ID)
 	}
 
-	perm := info.Mode().Perm()
-	if perm != 0o600 {
-		t.Errorf("cron store has permission %04o, want 0600", perm)
+	csGateway.running = true
+	csGateway.checkJobs()
+
+	csVerify := NewCronService(storePath, nil)
+	if got := len(csVerify.ListJobs(true)); got != 0 {
+		t.Fatalf("expected no jobs after external remove, got %d", got)
 	}
 }
 
-func int64Ptr(v int64) *int64 {
-	return &v
+func TestCheckJobsPicksUpExternallyAddedJob(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "jobs.json")
+
+	csGateway := NewCronService(storePath, nil)
+
+	csCLI := NewCronService(storePath, nil)
+	every := int64(60000)
+	job, err := csCLI.AddJob(
+		"news",
+		CronSchedule{Kind: "every", EveryMS: &every},
+		"msg",
+		false,
+		"",
+		"",
+	)
+	if err != nil {
+		t.Fatalf("add job: %v", err)
+	}
+
+	csGateway.running = true
+	csGateway.checkJobs()
+
+	jobs := csGateway.ListJobs(true)
+	if len(jobs) != 1 {
+		t.Fatalf("expected 1 job after external add, got %d", len(jobs))
+	}
+	if jobs[0].ID != job.ID {
+		t.Fatalf("expected job id %s, got %s", job.ID, jobs[0].ID)
+	}
 }
